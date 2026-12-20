@@ -1,0 +1,314 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Buat file proyek
+        run: |
+          mkdir -p app/src/main/java/com/downscale/ffx
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "DownscaleFF"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.downscale.ffx"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.downscale.ffx"
+                  minSdk = 26
+                  targetSdk = 33
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("dev.rikka.shizuku:api:13.1.5")
+              implementation("dev.rikka.shizuku:provider:13.1.5")
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Downscale FF"
+                  android:allowBackup="false"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <provider
+                      android:name="rikka.shizuku.ShizukuProvider"
+                      android:authorities="${applicationId}.shizuku"
+                      android:enabled="true"
+                      android:exported="true"
+                      android:multiprocess="false"
+                      android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/downscale/ffx/MainActivity.kt <<'EOF'
+          package com.downscale.ffx
+
+          import android.app.Activity
+          import android.content.pm.PackageManager
+          import android.os.Bundle
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.RadioButton
+          import android.widget.RadioGroup
+          import android.widget.ScrollView
+          import android.widget.SeekBar
+          import android.widget.TextView
+          import android.widget.Toast
+          import rikka.shizuku.Shizuku
+          import java.util.Locale
+
+          class MainActivity : Activity() {
+
+              private val req = 100
+              private lateinit var status: TextView
+              private lateinit var info: TextView
+              private lateinit var out: TextView
+              private lateinit var seek: SeekBar
+              private lateinit var rg: RadioGroup
+
+              private val onPerm = Shizuku.OnRequestPermissionResultListener { _, _ -> refresh() }
+              private val onBinder = Shizuku.OnBinderReceivedListener { refresh() }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+              private fun level() = seek.progress - 10
+              private fun ds(l: Int): String =
+                  String.format(Locale.US, "%.2f", 0.65 + (l.coerceIn(-10, 10) + 10) * 0.0175)
+              private fun pkg() =
+                  if (rg.checkedRadioButtonId == 2) "com.dts.freefiremax" else "com.dts.freefireth"
+
+              private fun ready(): Boolean = try {
+                  Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+              } catch (e: Throwable) {
+                  false
+              }
+
+              private fun refresh() {
+                  runOnUiThread {
+                      status.text = try {
+                          when {
+                              !Shizuku.pingBinder() -> "Shizuku: belum berjalan"
+                              Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED -> "Shizuku: izin belum diberikan"
+                              else -> "Shizuku: siap"
+                          }
+                      } catch (e: Throwable) {
+                          "Shizuku: belum berjalan"
+                      }
+                  }
+              }
+
+              private fun updateInfo() {
+                  info.text = "Level ${level()}  ->  downscale ${ds(level())}"
+              }
+
+              private fun sh(cmd: String): String {
+                  val m = Shizuku::class.java.getDeclaredMethod(
+                      "newProcess",
+                      Array<String>::class.java,
+                      Array<String>::class.java,
+                      String::class.java
+                  )
+                  m.isAccessible = true
+                  val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+                  val o = p.inputStream.bufferedReader().readText()
+                  val e = p.errorStream.bufferedReader().readText()
+                  val code = p.waitFor()
+                  return "exit=$code\n$o$e".trim()
+              }
+
+              private fun exec(cmd: String) {
+                  if (!ready()) {
+                      out.text = "Aktifkan Shizuku dan beri izin dulu."
+                      return
+                  }
+                  out.text = "> $cmd"
+                  Thread {
+                      val r = try {
+                          sh(cmd)
+                      } catch (e: Throwable) {
+                          "Error: $e"
+                      }
+                      runOnUiThread { out.text = "> $cmd\n$r" }
+                  }.start()
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(40), dp(20), dp(20))
+                  }
+
+                  val title = TextView(this).apply {
+                      text = "Downscale Free Fire"
+                      textSize = 22f
+                  }
+                  status = TextView(this)
+                  info = TextView(this).apply { textSize = 16f }
+                  out = TextView(this).apply {
+                      setPadding(0, dp(12), 0, 0)
+                      setTextIsSelectable(true)
+                  }
+
+                  val btnPerm = Button(this).apply {
+                      text = "Beri izin Shizuku"
+                      setOnClickListener {
+                          try {
+                              if (!Shizuku.pingBinder()) toast("Shizuku belum berjalan")
+                              else Shizuku.requestPermission(req)
+                          } catch (e: Throwable) {
+                              toast("Shizuku belum berjalan")
+                          }
+                      }
+                  }
+
+                  rg = RadioGroup(this).apply {
+                      orientation = RadioGroup.VERTICAL
+                      addView(RadioButton(context).apply { id = 1; text = "Free Fire" })
+                      addView(RadioButton(context).apply { id = 2; text = "Free Fire MAX" })
+                      check(1)
+                  }
+
+                  seek = SeekBar(this).apply {
+                      max = 20
+                      progress = 12
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
+                              updateInfo()
+                          }
+                          override fun onStartTrackingTouch(s: SeekBar?) {}
+                          override fun onStopTrackingTouch(s: SeekBar?) {}
+                      })
+                  }
+
+                  val btnApply = Button(this).apply {
+                      text = "Terapkan (mode 2)"
+                      setOnClickListener {
+                          exec("cmd game set --mode 2 --downscale ${ds(level())} ${pkg()}")
+                      }
+                  }
+                  val btnCheck = Button(this).apply {
+                      text = "Cek konfigurasi"
+                      setOnClickListener { exec("cmd game list-configs ${pkg()}") }
+                  }
+                  val btnReset = Button(this).apply {
+                      text = "Reset ke default"
+                      setOnClickListener { exec("cmd game reset ${pkg()}") }
+                  }
+
+                  root.addView(title)
+                  root.addView(status)
+                  root.addView(btnPerm)
+                  root.addView(rg)
+                  root.addView(info)
+                  root.addView(seek)
+                  root.addView(btnApply)
+                  root.addView(btnCheck)
+                  root.addView(btnReset)
+                  root.addView(out)
+
+                  setContentView(ScrollView(this).apply { addView(root) })
+
+                  updateInfo()
+                  refresh()
+                  Shizuku.addBinderReceivedListenerSticky(onBinder)
+                  Shizuku.addRequestPermissionResultListener(onPerm)
+              }
+
+              override fun onDestroy() {
+                  Shizuku.removeBinderReceivedListener(onBinder)
+                  Shizuku.removeRequestPermissionResultListener(onPerm)
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+      - name: Build APK debug
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DownscaleFF-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
